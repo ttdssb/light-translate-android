@@ -36,24 +36,24 @@ jobs:
       - name: Rename APK artifact
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/LightTranslate-v1.1.0.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/LightTranslate-v1.2.0.apk
           ls -lh dist/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: LightTranslate-Android-APK
-          path: dist/LightTranslate-v1.1.0.apk
+          path: dist/LightTranslate-v1.2.0.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.0
-          name: "轻译 Android v1.1.0"
+          tag_name: v1.2.0
+          name: "轻译 Android v1.2.0"
           body: |
-            纯本地离线翻译安卓版（零谷歌服务依赖），新增双引擎一键切换：
-            - 新增腾讯混元 `HY-MT1.5-1.8B` 端侧翻译大模型（1 个模型覆盖 33+ 语种、长文本上下文连贯、ARM64 SIMD 加速、实时流式输出）
-            - 保留轻量化 `Opus-MT ONNX` 极速离线模式，支持任意语种按需配对与英语中转
-            - 内置 `hf-mirror.com` 国内镜像源与 HTTP Range 断点续传
-            - 支持 Android 系统全局划词菜单「轻译」悬浮卡片翻译与深浅色自适应
-          files: dist/LightTranslate-v1.1.0.apk
+            纯本地离线翻译安卓版（零谷歌服务依赖），新增纯离线拍照译图与全新 UI 视觉改版：
+            - **纯离线拍照 / 相册原图译字**：内置 `PaddleOCR v4` ONNX 引擎，支持 PCA 倾斜旋转框纠偏识字、密集行切分与旋转回贴
+            - **无缝背景修复 + 严格零重叠排版**：Coons 曲面渐变修复（书页/界面无补丁感）、复杂背景笔画魔术擦除 + 紧凑磨砂胶囊、原字色/粗细还原、全局两两碰撞防叠字，支持双指缩放与长按对比原图
+            - **全新「暖瓷浅色 / 深曜黑」旗舰 UI**：一体式沉浸翻译画布、AR 取景框拍照引导与暗房画布、自定义平滑底部导航与深浅色状态栏联动
+            - **双离线引擎一键切换**：支持腾讯混元 `HY-MT1.5-1.8B`（单包 33+ 语种）与 `Opus-MT ONNX` 极速离线，内置 `hf-mirror.com` 国内源断点续传及全系统划词悬浮窗
+          files: dist/LightTranslate-v1.2.0.apk

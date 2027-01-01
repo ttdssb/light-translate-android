@@ -8,8 +8,9 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,17 +20,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -50,14 +52,17 @@ import com.lighttranslate.android.data.TranslationEngine
 import com.lighttranslate.android.data.TranslationResult
 import com.lighttranslate.android.engine.HunyuanLlamaTranslator
 import com.lighttranslate.android.engine.OnnxTranslator
+import com.lighttranslate.android.ui.BrandLogoBadge
+import com.lighttranslate.android.ui.GradientActionButton
 import com.lighttranslate.android.ui.LightTranslateTheme
+import com.lighttranslate.android.ui.LocalBrandPalette
+import com.lighttranslate.android.ui.SoftCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Native Android ACTION_PROCESS_TEXT floating card!
- * Supports switching between fast Opus-MT ONNX and Hunyuan HY-MT1.5-1.8B right inside the popup.
+ * Polished native Android ACTION_PROCESS_TEXT floating translation card.
  */
 class ProcessTextActivity : ComponentActivity() {
 
@@ -113,10 +118,12 @@ class ProcessTextActivity : ComponentActivity() {
 
             LightTranslateTheme(themeMode = initialSettings.themeMode) {
                 val cs = MaterialTheme.colorScheme
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = cs.surface),
-                    border = BorderStroke(1.dp, cs.outline),
+                val brand = LocalBrandPalette.current
+                val isHunyuan = activeEngine == TranslationEngine.HUNYUAN_GGUF
+
+                SoftCard(
+                    cornerRadius = 24.dp,
+                    borderColor = cs.primary.copy(alpha = 0.25f),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(12.dp),
@@ -124,138 +131,176 @@ class ProcessTextActivity : ComponentActivity() {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        // ── Top Brand & Direction Header ──
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            val title = result?.let {
-                                "轻译 · ${PackCatalog.languageName(it.detectedSourceLang)} → ${PackCatalog.languageName(it.targetLang)}"
-                            } ?: "轻译 · ${activeEngine.shortLabel}"
-                            Text(
-                                text = title,
-                                color = cs.primary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                            )
-                            IconButton(
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                BrandLogoBadge(size = 26.dp, fontSizeSp = 13f)
+                                Spacer(Modifier.width(8.dp))
+                                val title = result?.let {
+                                    "${PackCatalog.languageName(it.detectedSourceLang)} → ${PackCatalog.languageName(it.targetLang)}"
+                                } ?: "轻译 · ${activeEngine.shortLabel}"
+                                Text(
+                                    text = title,
+                                    color = cs.onSurface,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                )
+                            }
+                            Surface(
                                 onClick = { finish() },
+                                shape = CircleShape,
+                                color = cs.surfaceVariant,
                                 modifier = Modifier.size(28.dp),
                             ) {
-                                Icon(Icons.Outlined.Close, contentDescription = "关闭", modifier = Modifier.size(18.dp))
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Outlined.Close,
+                                        contentDescription = "关闭",
+                                        tint = cs.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
 
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = cs.surfaceVariant,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = selectedText,
-                                fontSize = 13.sp,
-                                color = cs.onSurfaceVariant,
-                                modifier = Modifier.padding(10.dp),
-                            )
-                        }
+                        // ── Source Text Preview ──
+                        Text(
+                            text = selectedText,
+                            fontSize = 13.5.sp,
+                            lineHeight = 20.sp,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
 
-                        if (loading) {
-                            if (streamingText.isNotEmpty()) {
-                                Text(
-                                    text = streamingText,
-                                    fontSize = 16.sp,
-                                    lineHeight = 24.sp,
-                                    color = cs.onSurface,
-                                )
-                            } else {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(vertical = 8.dp),
-                                ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider(thickness = 0.75.dp, color = brand.hairline, modifier = Modifier.padding(horizontal = 16.dp))
+
+                        // ── Tinted Translation Result Body ──
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(brand.cardTinted)
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (loading) {
+                                if (streamingText.isNotEmpty()) {
                                     Text(
-                                        text = if (activeEngine == TranslationEngine.HUNYUAN_GGUF) "混元 1.8B 正在离线翻译…" else "正在本地离线翻译…",
-                                        fontSize = 14.sp,
+                                        text = "$streamingText▍",
+                                        fontSize = 17.sp,
+                                        lineHeight = 26.sp,
+                                        color = cs.onSurface,
+                                    )
+                                } else {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(vertical = 8.dp),
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(17.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            text = if (isHunyuan) "混元 1.8B 离线生成中…" else "本地离线翻译中…",
+                                            fontSize = 14.sp,
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            } else {
+                                val res = result
+                                if (res?.error != null) {
+                                    Text(res.error, color = cs.error, fontSize = 14.sp, lineHeight = 20.sp)
+                                } else if (res != null) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = res.translatedText,
+                                            fontSize = 17.5.sp,
+                                            lineHeight = 26.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = cs.onSurface,
+                                        )
+                                    }
+                                    Text(
+                                        text = "${res.engine.shortLabel} · 本地 ${res.elapsedMs} ms",
+                                        fontSize = 11.5.sp,
                                         color = cs.onSurfaceVariant,
                                     )
                                 }
                             }
-                        } else {
-                            val res = result
-                            if (res?.error != null) {
-                                Text(res.error, color = cs.error, fontSize = 14.sp)
-                            } else if (res != null) {
-                                Text(
-                                    text = res.translatedText,
-                                    fontSize = 16.sp,
-                                    lineHeight = 24.sp,
-                                    color = cs.onSurface,
-                                )
-                                Text(
-                                    text = "${res.engine.shortLabel} · ${res.elapsedMs} ms",
-                                    fontSize = 11.5.sp,
-                                    color = cs.onSurfaceVariant,
-                                )
-                            }
-                        }
 
-                        Spacer(Modifier.height(2.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    hunyuanTranslator.stopGeneration()
-                                    val next = if (activeEngine == TranslationEngine.HUNYUAN_GGUF) {
-                                        TranslationEngine.OPUS_ONNX
-                                    } else {
-                                        TranslationEngine.HUNYUAN_GGUF
-                                    }
-                                    activeEngine = next
-                                    prefs.saveSettings(initialSettings.copy(engine = next))
-                                }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(if (activeEngine == TranslationEngine.HUNYUAN_GGUF) "切极速" else "切混元 1.8B")
-                            }
-
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(
+                                Surface(
                                     onClick = {
-                                        val openIntent = Intent(this@ProcessTextActivity, MainActivity::class.java).apply {
-                                            action = Intent.ACTION_SEND
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, selectedText)
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                        startActivity(openIntent)
-                                        finish()
-                                    }
+                                        hunyuanTranslator.stopGeneration()
+                                        val next = if (isHunyuan) TranslationEngine.OPUS_ONNX else TranslationEngine.HUNYUAN_GGUF
+                                        activeEngine = next
+                                        prefs.saveSettings(initialSettings.copy(engine = next))
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = brand.accentSoftBg,
                                 ) {
-                                    Text("主应用")
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isHunyuan) Icons.Outlined.Bolt else Icons.Outlined.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = cs.primary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = if (isHunyuan) "切极速" else "切混元 1.8B",
+                                            color = brand.accentSoftText,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
                                 }
 
-                                val translated = result?.takeIf { it.error == null }?.translatedText
-                                if (!translated.isNullOrBlank()) {
-                                    Spacer(Modifier.width(4.dp))
-                                    Button(
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(
                                         onClick = {
-                                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            cm.setPrimaryClip(ClipData.newPlainText("translation", translated))
-                                            Toast.makeText(this@ProcessTextActivity, "已复制译文", Toast.LENGTH_SHORT).show()
+                                            val openIntent = Intent(this@ProcessTextActivity, MainActivity::class.java).apply {
+                                                action = Intent.ACTION_SEND
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_TEXT, selectedText)
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            startActivity(openIntent)
                                             finish()
-                                        },
-                                        shape = RoundedCornerShape(10.dp),
+                                        }
                                     ) {
-                                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("复制")
+                                        Text("主应用", fontSize = 13.sp)
+                                    }
+
+                                    val translated = result?.takeIf { it.error == null }?.translatedText
+                                    if (!translated.isNullOrBlank()) {
+                                        Spacer(Modifier.width(4.dp))
+                                        GradientActionButton(
+                                            text = "复制",
+                                            icon = Icons.Outlined.ContentCopy,
+                                            onClick = {
+                                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cm.setPrimaryClip(ClipData.newPlainText("translation", translated))
+                                                Toast.makeText(this@ProcessTextActivity, "已复制译文", Toast.LENGTH_SHORT).show()
+                                                finish()
+                                            },
+                                            height = 36.dp,
+                                            cornerRadius = 10.dp,
+                                        )
                                     }
                                 }
                             }

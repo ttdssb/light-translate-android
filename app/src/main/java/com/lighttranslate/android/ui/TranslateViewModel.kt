@@ -1,6 +1,8 @@
 package com.lighttranslate.android.ui
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lighttranslate.android.data.AppPreferences
@@ -15,8 +17,13 @@ import com.lighttranslate.android.data.ThemeMode
 import com.lighttranslate.android.data.TranslationEngine
 import com.lighttranslate.android.data.TranslationResult
 import com.lighttranslate.android.engine.HunyuanLlamaTranslator
+import com.lighttranslate.android.engine.LanguageDetector
+import com.lighttranslate.android.engine.OcrResult
 import com.lighttranslate.android.engine.OnnxTranslator
 import com.lighttranslate.android.engine.PackDownloader
+import com.lighttranslate.android.engine.PaddleOcrEngine
+import com.lighttranslate.android.engine.PhotoOverlayRenderer
+import com.lighttranslate.android.engine.TranslatedOcrBlock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -26,6 +33,20 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+
+data class PhotoTranslateState(
+    val originalBitmap: Bitmap? = null,
+    val translatedBitmap: Bitmap? = null,
+    val ocrResult: OcrResult? = null,
+    val translatedText: String = "",
+    val detectedSourceLang: String = "",
+    val targetLang: String = "zh",
+    val statusMessage: String = "",
+    val isProcessing: Boolean = false,
+    val error: String? = null,
+    val missingGguf: Boolean = false,
+    val missingPacks: List<ModelPackSpec> = emptyList(),
+)
 
 data class TranslateUiState(
     val settings: AppSettings = AppSettings(),
@@ -39,15 +60,18 @@ data class TranslateUiState(
     val downloadError: String? = null,
     val history: List<HistoryItem> = emptyList(),
     val pendingPairForPacks: Pair<String, String>? = null,
+    val photoState: PhotoTranslateState = PhotoTranslateState(),
 )
 
 class TranslateViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val appContext = application
     private val prefs = AppPreferences(application)
     private val modelsRoot = File(application.filesDir, "models").apply { mkdirs() }
     private val ggufRoot = File(application.filesDir, "gguf").apply { mkdirs() }
     val onnxTranslator = OnnxTranslator(modelsRoot)
     val hunyuanTranslator = HunyuanLlamaTranslator(ggufRoot)
+    private val ocrEngine = PaddleOcrEngine(application)
     private val downloader = PackDownloader(modelsRoot, ggufRoot)
 
     private val _uiState = MutableStateFlow(
@@ -62,6 +86,7 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var translateJob: Job? = null
     private var downloadJob: Job? = null
+    private var photoJob: Job? = null
 
     fun onInputChanged(text: String) {
         _uiState.update { it.copy(inputText = text) }
@@ -364,9 +389,214 @@ class TranslateViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(history = updated) }
     }
 
+    fun translatePhotoUri(uri: Uri) {
+        photoJob?.cancel()
+        hunyuanTranslator.stopGeneration()
+        photoJob = viewModelScope.launch(Dispatchers.Default) {
+            _uiState.update {
+                it.copy(
+                    photoState = PhotoTranslateState(
+                        isProcessing = true,
+                        statusMessage = "正在读取并校正照片方向…",
+                        targetLang = it.settings.targetLang,
+                    )
+                )
+            }
+            val bitmap = PhotoOverlayRenderer.loadUprightBitmap(appContext, uri, maxSide = 2048)
+            if (bitmap == null) {
+                _uiState.update {
+                    it.copy(
+                        photoState = PhotoTranslateState(
+                            isProcessing = false,
+                            error = "无法读取该图片，请重新拍照或选择其他图片。",
+                            targetLang = it.settings.targetLang,
+                        )
+                    )
+                }
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    photoState = it.photoState.copy(
+                        originalBitmap = bitmap,
+                        translatedBitmap = null,
+                        statusMessage = "正在离线 OCR 识别图片文字…",
+                    )
+                )
+            }
+            runPhotoOcrAndTranslate(bitmap = bitmap, cachedOcr = null)
+        }
+    }
+
+    fun retranslateCurrentPhoto() {
+        val current = _uiState.value.photoState
+        val bmp = current.originalBitmap ?: return
+        photoJob?.cancel()
+        hunyuanTranslator.stopGeneration()
+        photoJob = viewModelScope.launch(Dispatchers.Default) {
+            _uiState.update {
+                it.copy(
+                    photoState = it.photoState.copy(
+                        isProcessing = true,
+                        error = null,
+                        missingGguf = false,
+                        missingPacks = emptyList(),
+                        statusMessage = "正在重新离线翻译图片…",
+                    )
+                )
+            }
+            runPhotoOcrAndTranslate(bitmap = bmp, cachedOcr = current.ocrResult)
+        }
+    }
+
+    fun clearPhoto() {
+        photoJob?.cancel()
+        hunyuanTranslator.stopGeneration()
+        _uiState.update { it.copy(photoState = PhotoTranslateState(targetLang = it.settings.targetLang)) }
+    }
+
+    private fun runPhotoOcrAndTranslate(bitmap: Bitmap, cachedOcr: OcrResult?) {
+        val t0 = System.currentTimeMillis()
+        try {
+            val ocr = cachedOcr ?: ocrEngine.recognize(bitmap)
+            if (ocr.blocks.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        photoState = it.photoState.copy(
+                            ocrResult = ocr,
+                            isProcessing = false,
+                            statusMessage = "未识别到文字",
+                            error = "照片中未检测到清晰文字，请靠近文字重新对焦拍摄。",
+                        )
+                    )
+                }
+                return
+            }
+
+            val cfg = _uiState.value.settings
+            val detectedSrc = LanguageDetector.detect(ocr.fullText)
+            val resolvedTarget = PackCatalog.smartTargetLanguage(detectedSrc, cfg.targetLang)
+            val total = ocr.blocks.size
+
+            _uiState.update {
+                it.copy(
+                    photoState = it.photoState.copy(
+                        ocrResult = ocr,
+                        detectedSourceLang = detectedSrc,
+                        targetLang = resolvedTarget,
+                        statusMessage = "已识别 $total 处文字（${ocr.elapsedMs}ms），正在用${cfg.engine.shortLabel}翻译…",
+                    )
+                )
+            }
+
+            val translatedBlocks = ArrayList<TranslatedOcrBlock>(total)
+            val preservedBoxes = ArrayList<com.lighttranslate.android.engine.OcrBox>()
+            val outLines = ArrayList<String>(total)
+            val ggufSpec = PackCatalog.findGgufModel(cfg.selectedGgufId)
+
+            for ((idx, blk) in ocr.blocks.withIndex()) {
+                if (PaddleOcrEngine.shouldSkipTranslation(blk.text, resolvedTarget)) {
+                    preservedBoxes.add(blk.box)
+                    outLines.add(blk.text)
+                    continue
+                }
+                _uiState.update {
+                    it.copy(
+                        photoState = it.photoState.copy(
+                            statusMessage = "正在翻译第 ${idx + 1}/$total 处文字（${cfg.engine.shortLabel}）…",
+                        )
+                    )
+                }
+                val res = if (cfg.engine == TranslationEngine.HUNYUAN_GGUF) {
+                    hunyuanTranslator.translate(
+                        text = blk.text,
+                        sourceLang = detectedSrc,
+                        targetLang = resolvedTarget,
+                        spec = ggufSpec,
+                    )
+                } else {
+                    onnxTranslator.translate(
+                        text = blk.text,
+                        sourceLang = detectedSrc,
+                        targetLang = resolvedTarget,
+                    )
+                }
+                if (res.error != null) {
+                    _uiState.update {
+                        it.copy(
+                            photoState = it.photoState.copy(
+                                isProcessing = false,
+                                statusMessage = "翻译中断",
+                                error = res.error,
+                                missingGguf = res.missingGguf,
+                                missingPacks = res.missingPacks,
+                            )
+                        )
+                    }
+                    return
+                }
+                val tTxt = res.translatedText.ifBlank { blk.text }
+                translatedBlocks.add(TranslatedOcrBlock(blk, tTxt))
+                outLines.add(tTxt)
+            }
+
+            // Include unrecognized/low-confidence detected boxes as obstacles so translations NEVER overwrite them!
+            val usedLineBoxes = ocr.blocks.flatMap { it.lineBoxes }.toSet()
+            for (detBox in ocr.allDetectedBoxes) {
+                if (detBox !in usedLineBoxes) preservedBoxes.add(detBox)
+            }
+
+            _uiState.update {
+                it.copy(photoState = it.photoState.copy(statusMessage = "正在无缝回填渲染到原图…"))
+            }
+            val rendered = PhotoOverlayRenderer.renderOverlay(bitmap, translatedBlocks, preservedBoxes)
+            val joined = outLines.joinToString("\n")
+            val elapsed = System.currentTimeMillis() - t0
+            val elapsedLabel = if (elapsed >= 1000L) String.format("%.1fs", elapsed / 1000f) else "${elapsed}ms"
+
+            _uiState.update {
+                it.copy(
+                    photoState = it.photoState.copy(
+                        translatedBitmap = rendered,
+                        translatedText = joined,
+                        detectedSourceLang = detectedSrc,
+                        targetLang = resolvedTarget,
+                        isProcessing = false,
+                        error = null,
+                        missingGguf = false,
+                        missingPacks = emptyList(),
+                        statusMessage = "译图完成 · ${translatedBlocks.size} 处 · ${PackCatalog.languageName(detectedSrc)} → ${PackCatalog.languageName(resolvedTarget)} · $elapsedLabel",
+                    )
+                )
+            }
+            recordHistory(
+                TranslationResult(
+                    sourceText = ocr.fullText,
+                    translatedText = joined,
+                    detectedSourceLang = detectedSrc,
+                    targetLang = resolvedTarget,
+                    elapsedMs = elapsed,
+                    engine = cfg.engine,
+                )
+            )
+        } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException) return
+            _uiState.update {
+                it.copy(
+                    photoState = it.photoState.copy(
+                        isProcessing = false,
+                        statusMessage = "拍照翻译失败",
+                        error = "拍照翻译出错：${e.message ?: e.javaClass.simpleName}",
+                    )
+                )
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         onnxTranslator.closeAll()
         hunyuanTranslator.release()
+        ocrEngine.close()
     }
 }
